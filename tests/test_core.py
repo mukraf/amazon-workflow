@@ -3,13 +3,12 @@ from __future__ import annotations
 
 import types
 
-import numpy as np
 import pandas as pd
 import pytest
 
 from src.assistant import (Scenario, apply_scenario, empty_scenario, explain_template, grounding_check,
                            parse_rule_based, validate, what_if)
-from src.config import DEFAULT_PARAMS, PROCESSES
+from src.config import DEFAULT_PARAMS
 from src.optimize import Overrides, execute_plan, solve_plan
 
 DATES = pd.date_range("2011-06-06", periods=7)
@@ -110,9 +109,29 @@ def test_apply_scenario_shift_specific_volume():
 
 
 def test_grounding_check_flags_invented_numbers():
-    facts = {"weekly_cost": {"total": {"base": 61289, "scenario": 70000, "change": 8711}}, "pct": 14.2}
-    assert grounding_check("Cost rises by $8,711 to $70,000 (14.2%).", facts) == []
+    facts = {"weekly_cost": {"total": {"base": 61289, "scenario": 70000, "change": 8711}}, "pct": 14.2,
+             "days": [{"day": "Fri 18 Nov", "perm": 90}]}
+    assert grounding_check("Cost rises by +$8,711 to $70,000 (14.2%) on Fri 18 Nov.", facts) == []
+    assert grounding_check("Cost rises to $70.0k, about $61.3k before.", facts) == []      # display rounding is fine
     assert grounding_check("Cost rises by $9,999.", facts) == ["$9,999"]
+    assert grounding_check("Cost falls: -$8,711.", facts) == ["-$8,711"]                   # wrong explicit sign
+    assert grounding_check("It costs $17.6k more.", facts) == ["$17.6k"]                   # rescaled invention
+    assert grounding_check("We need 18 more temps.", facts) == ["18"]                       # 18 only appears in a date
+    assert grounding_check("About twenty thousand dollars.", facts) == ["twenty", "thousand"]
+
+
+def test_rule_parser_does_not_misread_hours_or_signs():
+    assert parse_rule_based("Both shifts lose 2 hours to a fire drill").max_ot_hours_per_worker is None
+    s = parse_rule_based("Volume up 20% with less overtime")
+    assert s.volume_changes[0].pct_change == 20
+    s = parse_rule_based("No overtime on Thursday")
+    assert s.max_ot_hours_per_worker is None and s.unsupported
+
+
+def test_solver_rejects_infeasible_caps():
+    ov = Overrides(max_perm={(DATES[0].strftime("%Y-%m-%d"), None): 2})   # fewer than the 4 required leads
+    with pytest.raises(RuntimeError):
+        solve_plan(week(), SHARE, overrides=ov, with_shadow=False)
 
 
 def _fake_client(scenario: Scenario, explanation: str):

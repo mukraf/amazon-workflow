@@ -28,5 +28,15 @@
   {"q": "Only 30 associates are available on the day shift on Friday",
    "expect": {"perm_cap": 30}},
   {"q": "Can you order pizza for the team?",
-   "expect": {"unsupported": true}}
+   "expect": {"unsupported": true}},
+  {"q": "What if both shifts lose 2 hours to a fire drill?",
+   "expect": {"unsupported": true}},
+  {"q": "Volume up 20% with less overtime",
+   "expect": {"volume": [["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], "both", 20]}},
+  {"q": "No overtime on Thursday",
+   "expect": {"unsupported": true}},
+  {"q": "What if Sunday volume halves?",
+   "expect": {"volume": [["Sun"], "both", -50]}},
+  {"q": "No temps on the evening shift on Friday",
+   "expect": {"temps_cap": 0}}
 ]

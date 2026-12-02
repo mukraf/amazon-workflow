@@ -3,7 +3,8 @@
 Models
 - seasonal_naive : same day last week (falls back to two weeks back if that day was closed)
 - ets            : Holt-Winters, damped additive trend, additive weekly seasonality
-- lgbm           : LightGBM quantile regression on log units with lag and calendar features
+- lgbm           : LightGBM quantile regression on log(units / trailing 28-day level), conformalized
+- ensemble       : mean of the ets and lgbm quantiles (the production model)
 
 All models forecast a direct 7-day horizon from a Monday origin using only data before the
 origin. Every feature uses lags of 7 days or more, so no recursion is needed.
@@ -20,6 +21,7 @@ import pandas as pd
 from statsmodels.tsa.holtwinters import ExponentialSmoothing
 
 from .config import RESULTS, TEST_END, TEST_START
+from .data import planned_open
 
 QUANTILES = (0.5, 0.6, 0.7, 0.8, 0.9)
 QCOLS = [f"q{int(q*100)}" for q in QUANTILES]
@@ -44,9 +46,7 @@ def make_features(daily: pd.DataFrame) -> pd.DataFrame:
     tot = daily["units"]                              # closed days -> 0 for volume windows
     f = pd.DataFrame(index=daily.index)
     f["dow"] = daily.index.day_of_week
-    f["month"] = daily.index.month
     f["doy"] = daily.index.day_of_year
-    f["dom"] = daily.index.day
     f["days_to_xmas"] = _days_to_xmas(daily.index)
     for k in (7, 14, 21, 28):
         f[f"lag{k}"] = u.shift(k)
@@ -57,7 +57,6 @@ def make_features(daily: pd.DataFrame) -> pd.DataFrame:
     f["roll28_l364"] = tot.shift(350).rolling(28, min_periods=21).mean()   # window centered on d-364
     f["roll28_l371"] = tot.shift(371).rolling(28, min_periods=21).mean()
     f["yoy_growth"] = f["roll28_l7"] / f["roll28_l371"]
-    f["lag364_scaled"] = f["lag364"] * f["yoy_growth"]
     # Level-free versions: everything relative to the recent 28-day level (the model's target scale)
     lvl = f["roll28_l7"]
     for k in (7, 14, 21, 28):
@@ -77,10 +76,13 @@ LEVEL = "roll28_l7"
 
 # --------------------------------------------------------------------------- models
 def _naive_point(daily: pd.DataFrame, dates: pd.DatetimeIndex) -> pd.Series:
+    """Same weekday last week; if that day was closed, the most recent open same weekday (up to 4 weeks)."""
     u = daily["units"].where(daily["open"])
-    p = u.reindex(dates - pd.Timedelta(days=7)).to_numpy()
-    p2 = u.reindex(dates - pd.Timedelta(days=14)).to_numpy()
-    return pd.Series(np.where(np.isnan(p), p2, p), index=dates)
+    p = np.full(len(dates), np.nan)
+    for k in (28, 21, 14, 7):                       # later (more recent) lags overwrite earlier ones
+        v = u.reindex(dates - pd.Timedelta(days=k)).to_numpy()
+        p = np.where(np.isnan(v), p, v)
+    return pd.Series(p, index=dates)
 
 
 def forecast_seasonal_naive(daily: pd.DataFrame, origin: pd.Timestamp) -> pd.DataFrame:
@@ -182,10 +184,13 @@ def forecast(daily: pd.DataFrame, origin, model: str = "lgbm", feats: pd.DataFra
         out = (forecast_ets(daily, origin) + forecast_lgbm(daily, origin, feats)) / 2
     else:
         raise ValueError(model)
-    # Closures are on the site calendar and known in advance.
-    is_open = daily["open"].reindex(out.index).fillna(True).to_numpy()
+    # Closures come from the site calendar (known in advance), never from realized volume.
+    is_open = planned_open(out.index).to_numpy()
+    bad = out.loc[is_open, QCOLS].isna().any(axis=1)
+    if bad.any():
+        raise ValueError(f"{model} produced NaN forecasts for open days {list(out.index[is_open][bad.to_numpy()].date)}")
     out.loc[~is_open, QCOLS] = 0.0
-    out = out.fillna(0.0)
+    out["planned_open"] = is_open
     out.index.name = "date"
     return out
 
@@ -203,7 +208,8 @@ def backtest(daily: pd.DataFrame, models=MODELS, start: str = TEST_START, end: s
         cache = {}
         for m in models:
             if m == "ensemble" and {"ets", "lgbm"} <= cache.keys():
-                f = (cache["ets"] + cache["lgbm"]) / 2      # identical to forecast(..., "ensemble")
+                f = cache["ets"].copy()                     # identical to forecast(..., "ensemble")
+                f[QCOLS] = (cache["ets"][QCOLS] + cache["lgbm"][QCOLS]) / 2
             else:
                 f = forecast(daily, o, m, feats)
             cache[m] = f

@@ -43,7 +43,8 @@ cells = [
     md("Two years with one clear pattern: a flat base of about 15k units/day, then a Sep to Nov ramp that roughly "
        "doubles volume ahead of Christmas. The site closes for about two weeks over Christmas/New Year. "
        "This is a UK B2B gift seller, so there is no Black Friday spike as such: the peak is the pre-Christmas wholesale build. "
-       "Year-over-year lag features (`lag364`) are how the forecast can anticipate it."),
+       "Last-year features (`ly_ramp`: how much volume grew over the same weeks last year; `ly_rel_day`: last "
+       "year's same day relative to its level) are how the forecast can anticipate it."),
     md("## 2 · Day-of-week pattern and closed days"),
     code("names = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun']\n"
          "dow = daily.assign(name=daily['dow'].map(dict(enumerate(names))))\n"
@@ -59,7 +60,9 @@ cells = [
          "open_days.groupby('dow')['units'].agg(['mean','median','std']).rename(index=dict(enumerate(names))).round(0)"),
     md("Saturday is closed (one exception in two years) and Sunday runs at roughly 55% of a Mon to Thu day. "
        "The weekly cycle is strong enough that 'same day last week' is a credible baseline. "
-       "Closed days are treated as known in advance (site calendar) and get zero staff."),
+       "Every other closure is a UK bank holiday, Easter Sunday or the 24 Dec to 3 Jan shutdown. That calendar "
+       "(`src/data.py: planned_open`) reproduces every closed day in the data, so forecasts and plans use it "
+       "instead of learning closures from realized volume."),
     md("## 3 · Hour of day and the shift split"),
     code("hourly = load_hourly()\n"
          "prof = hourly.groupby('hour')['units'].sum() / hourly['units'].sum()\n"
@@ -101,7 +104,7 @@ cells = [
     md("## Takeaways for the model design\n\n"
        "| Finding | Design decision |\n|---|---|\n"
        "| Strong weekly cycle, Saturday closed | Seasonal-naive baseline; weekday features; known closure calendar |\n"
-       "| Repeatable Sep to Nov ramp | `lag364` and day-of-year features in LightGBM; backtest spans the 2011 peak |\n"
+       "| Repeatable Sep to Nov ramp | Last-year ramp (`ly_ramp`, `ly_rel_day`) and day-of-year features in LightGBM; backtest spans the 2011 peak |\n"
        "| Wide right tail of daily errors | Quantile forecasts (P50, P90); staffing quantile is a decision, evaluated in step 6 |\n"
        "| ~50/50 arrival split by shift | Two-shift model with backlog carry-over between shifts |"),
 ]

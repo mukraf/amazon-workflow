@@ -1,10 +1,11 @@
+# Minimum versions. For the exact environment the results were produced with, use requirements-lock.txt.
 pandas>=3.0
 numpy>=2.0
 pyarrow>=20
-openpyxl>=3.1
+openpyxl>=3.1       # pandas.read_excel engine for the UCI workbook
 statsmodels>=0.15
 lightgbm>=4.5
-scikit-learn>=1.6
+scikit-learn>=1.6   # required by lightgbm's LGBMRegressor interface
 pulp>=3,<4          # PuLP 4.x no longer bundles the CBC solver
 streamlit>=1.40
 plotly>=6

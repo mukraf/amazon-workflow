@@ -28,6 +28,25 @@ def clean_lines(raw: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+# Site calendar, known in advance. England & Wales bank holidays (gov.uk), incl. the 29 Apr 2011 royal wedding.
+BANK_HOLIDAYS = pd.to_datetime([
+    "2009-12-25", "2009-12-28", "2010-01-01", "2010-04-02", "2010-04-05", "2010-05-03", "2010-05-31",
+    "2010-08-30", "2010-12-27", "2010-12-28", "2011-01-03", "2011-04-22", "2011-04-25", "2011-04-29",
+    "2011-05-02", "2011-05-30", "2011-08-29", "2011-12-26", "2011-12-27",
+])
+EASTER_SUNDAYS = pd.to_datetime(["2010-04-04", "2011-04-24"])
+
+
+def planned_open(dates: pd.DatetimeIndex) -> pd.Series:
+    """True if the site is scheduled to operate: not Saturday, not a bank holiday or Easter Sunday,
+    and outside the Christmas shutdown (24 Dec to 3 Jan). This reproduces every closure in the data,
+    but it is a calendar rule, so forecasts never learn closures from realized volume."""
+    d = pd.DatetimeIndex(dates)
+    xmas = ((d.month == 12) & (d.day >= 24)) | ((d.month == 1) & (d.day <= 3))
+    closed = (d.day_of_week == 5) | d.isin(BANK_HOLIDAYS) | d.isin(EASTER_SUNDAYS) | xmas
+    return pd.Series(~closed, index=d)
+
+
 def build_daily(lines: pd.DataFrame) -> pd.DataFrame:
     """Daily calendar with units/lines/orders, shift split and an `open` flag."""
     g = lines.groupby("date")
@@ -39,7 +58,8 @@ def build_daily(lines: pd.DataFrame) -> pd.DataFrame:
     })
     cal = pd.date_range(daily.index.min(), daily.index.max(), freq="D", name="date")
     daily = daily.reindex(cal).fillna(0.0)
-    daily["open"] = daily["units"] > 0
+    daily["open"] = daily["units"] > 0                         # realized: did the site ship anything
+    daily["planned_open"] = planned_open(daily.index).to_numpy()  # calendar: known before the week
     daily["dow"] = daily.index.day_of_week
     daily["day_share"] = (daily["units_day_shift"] / daily["units"]).where(daily["open"])
     return daily

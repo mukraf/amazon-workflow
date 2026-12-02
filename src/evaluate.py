@@ -48,7 +48,8 @@ def _week_inputs(daily, bt, origin, model, qcol):
         share = None
     else:
         f = bt[(bt["model"] == model) & (bt["origin"] == origin)].set_index("date")
-        demand = pd.DataFrame({"units": f.loc[dates, qcol], "open": actual["open"]})
+        # plan on the site calendar, not on which days later turned out to have volume
+        demand = pd.DataFrame({"units": f.loc[dates, qcol], "open": f.loc[dates, "planned_open"].astype(bool)})
         share = day_shift_share(daily, origin)
     return demand, share, actual
 
@@ -85,11 +86,41 @@ def summarize(weeks: pd.DataFrame) -> pd.DataFrame:
     })
     base = s.loc["Naive: last week's volume", "cost / week"] if "Naive: last week's volume" in s.index else np.nan
     s["savings vs naive / week"] = base - s["cost / week"]
+    if "Naive: last week's volume" in s.index:
+        p = paired(weeks, "Naive: last week's volume")
+        s["SE of savings"] = p["se"]
+        s["weeks cheaper than naive"] = p["wins"]
     return s
 
 
+def paired(weeks: pd.DataFrame, baseline: str) -> pd.DataFrame:
+    """Week-by-week paired comparison of every policy against `baseline`: mean saving, its standard
+    error over the 31 weeks, and how many weeks the policy was cheaper. Weeks are the unit, so the
+    SE reflects week-to-week variation (weeks are not fully independent: backlog carries over)."""
+    w = weeks.pivot_table(index="origin", columns="policy", values="total")
+    d = w[baseline].to_numpy()[:, None] - w.to_numpy()          # positive = policy cheaper
+    n = d.shape[0]
+    return pd.DataFrame({"saving": d.mean(0), "se": d.std(0, ddof=1) / np.sqrt(n),
+                         "wins": (d > 0).sum(0), "weeks": n}, index=w.columns)
+
+
+PAIRS = [("Naive: last week's volume", "Ensemble P50"), ("ETS P50", "Ensemble P50"),
+         ("LightGBM P50", "Ensemble P50"), ("Ensemble P50", "Ensemble P70"), ("Ensemble P70", "Ensemble P80"),
+         ("Ensemble P90", "Ensemble P80"), ("Ensemble P60", "Ensemble P70")]
+
+
+def pairwise(weeks: pd.DataFrame) -> pd.DataFrame:
+    rows = []
+    for a, b in PAIRS:
+        p = paired(weeks, a).loc[b]
+        rows.append({"comparison": f"{b} vs {a}", "saving / week": p["saving"], "SE": p["se"],
+                     "t": p["saving"] / p["se"] if p["se"] > 0 else np.nan,
+                     "weeks cheaper": f"{int(p['wins'])} of {int(p['weeks'])}"})
+    return pd.DataFrame(rows)
+
+
 # --------------------------------------------------------------------------- cost of forecast error
-def error_cost_curve(daily, sigmas=(0.0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4), seeds=(0, 1, 2),
+def error_cost_curve(daily, sigmas=(0.0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.5), seeds=(0, 1, 2),
                      params: LaborParams = DEFAULT_PARAMS) -> pd.DataFrame:
     """Staff to an unbiased noisy forecast (actual x lognormal noise) and measure weekly cost.
 
@@ -124,7 +155,9 @@ def main() -> None:
     weeks.to_parquet(RESULTS / "policy_weeks.parquet")
     summ = summarize(weeks)
     summ.to_csv(RESULTS / "policy_summary.csv")
-    print(f"[{time.time()-t0:.0f}s] policies\n", summ.round(2).to_string())
+    pw = pairwise(weeks)
+    pw.to_csv(RESULTS / "paired_comparisons.csv", index=False)
+    print(f"[{time.time()-t0:.0f}s] policies\n", summ.round(2).to_string(), "\n", pw.round(2).to_string(), flush=True)
 
     sens = []
     for ot in (0.0, 1.0, 2.0, 3.0, 4.0):

@@ -96,7 +96,8 @@ Rules:
   "Double" is +100, "half" is -50.
 - "Can't hire temps" or "no temps" means a cap change with max_temps = 0 on the affected days
   (all seven days if no day is named).
-- "No overtime" means max_ot_hours_per_worker = 0.
+- "No overtime" means max_ot_hours_per_worker = 0. The overtime cap applies to the whole week; if the
+  user limits overtime on specific days only, put that in `unsupported` instead.
 - "Staff to P90" / "be conservative" / "plan for a bad day" means staffing_quantile = "P90";
   "staff to the median" means "P50".
 - Never invent numbers the question does not state. Anything you cannot express goes in `unsupported`."""
@@ -144,6 +145,11 @@ def _shift_in(text: str) -> str:
     return "both"
 
 
+_UP = r"higher|more|up|increase[sd]?|above|rise[sn]?|jump[sd]?|grow[sn]?|faster|spike[sd]?"
+_DOWN = r"lower|less|down|drop[sp]?(?:ed)?|decrease[sd]?|below|slower|fall[sn]?|fell"
+_OT = r"(?:\bover\s?time\b|\bot\b)"
+
+
 def parse_rule_based(question: str) -> Scenario:
     """Deterministic fallback parser for the common phrasings. Conservative: unknown -> unsupported."""
     q = question.strip()
@@ -159,19 +165,24 @@ def parse_rule_based(question: str) -> Scenario:
         days = _days_in(c) or q_days
         shift = _shift_in(c)
         proc = next((p for p in PROCESSES if re.search(rf"\b{p}(ing|er|ers)?\b", c)), None)
-        m = re.search(r"(\d+(?:\.\d+)?)\s*%\s*(higher|more|up|increase|above|lower|less|down|drop|decrease|below|slower|faster)", c) \
-            or re.search(r"(?:up|increase[sd]?|rise[sn]?|jump[sd]?|grow[sn]?|drop[sp]?(?:ed)?|fall[sn]?|decrease[sd]?|down)\s+(?:by\s+)?(\d+(?:\.\d+)?)\s*%", c)
-        if m:
-            val = float(m.group(1))
-            word = m.group(2) if m.lastindex and m.lastindex >= 2 else c
-            neg = bool(re.search(r"lower|less|down|drop|decrease|below|slower|fall", word if m.lastindex >= 2 else c))
-            pct = -val if neg else val
+        # "40% higher" / "up 20%": the sign comes from the direction word attached to the number,
+        # never from elsewhere in the clause ("up 20% with less overtime" is +20%).
+        m1 = re.search(rf"(\d+(?:\.\d+)?)\s*%\s*({_UP}|{_DOWN})\b", c)
+        m2 = re.search(rf"\b({_UP}|{_DOWN})\s+(?:by\s+)?(\d+(?:\.\d+)?)\s*%", c)
+        pct = None
+        if m1:
+            pct = float(m1.group(1)) * (-1 if re.fullmatch(_DOWN, m1.group(2)) else 1)
+        elif m2:
+            pct = float(m2.group(2)) * (-1 if re.fullmatch(_DOWN, m2.group(1)) else 1)
+        elif re.search(r"\bdoubl", c):
+            pct = 100.0
+        elif re.search(r"\b(halve[sd]?|half)\b", c):
+            pct = -50.0
+        if pct is not None:
             if proc and re.search(r"productiv|uph|rate|slower|faster", c):
                 s.productivity_changes.append(ProductivityChange(process=proc, pct_change=pct))
             else:
                 s.volume_changes.append(VolumeChange(days=days, shift=shift, pct_change=pct))
-        elif re.search(r"\bdoubl", c):
-            s.volume_changes.append(VolumeChange(days=days, shift=shift, pct_change=100.0))
         if re.search(r"(no|can't|cannot|can not|without|zero|unable to (hire|use|get))\s+(hire\s+|use\s+|get\s+|any\s+)?(agency\s+)?temps?", c):
             # "40% more on Friday and we can't hire temps" -> the cap applies to the day the question is about
             s.cap_changes.append(CapChange(days=days, shift=shift, max_temps=0, max_perm=None))
@@ -184,13 +195,21 @@ def parse_rule_based(question: str) -> Scenario:
         if mp:
             s.cap_changes.append(CapChange(days=days if _days_in(c) else all_days, shift=shift, max_temps=None,
                                            max_perm=int(mp.group(1))))
-        if re.search(r"\bno\s+(over\s?time|ot)\b|without\s+over\s?time|can't\s+(use|approve)\s+over\s?time", c):
-            s.max_ot_hours_per_worker = 0.0
+        ot_cap = None
+        if re.search(rf"\bno\s+{_OT}|without\s+{_OT}|can't\s+(use|approve)\s+{_OT}", c):
+            ot_cap = 0.0
         else:
-            mo = re.search(r"(?:over\s?time|ot)[^0-9]{0,25}(\d+(?:\.\d+)?)\s*h", c) or \
-                re.search(r"(\d+(?:\.\d+)?)\s*h(?:ours?|rs?)?\s+(?:of\s+)?(?:over\s?time|ot)", c)
+            mo = re.search(rf"{_OT}[^0-9]{{0,25}}(\d+(?:\.\d+)?)\s*h", c) or \
+                re.search(rf"(\d+(?:\.\d+)?)\s*h(?:ours?|rs?)?\s+(?:of\s+)?{_OT}", c)
             if mo:
-                s.max_ot_hours_per_worker = float(mo.group(1))
+                ot_cap = float(mo.group(1))
+        if ot_cap is not None:
+            if _days_in(c) and len(_days_in(c)) < 7:
+                # the model has one overtime cap for the whole week; don't silently widen a day-specific one
+                s.unsupported.append(f"overtime cap on {'/'.join(_days_in(c))} only (only a whole-week "
+                                     f"overtime cap can be modeled)")
+            else:
+                s.max_ot_hours_per_worker = ot_cap
         mw = re.search(r"temp[^$]{0,30}\$\s*(\d+(?:\.\d+)?)", c)
         if mw:
             s.temp_wage = float(mw.group(1))
@@ -221,7 +240,8 @@ def describe(s: Scenario) -> str:
         bits.append(f"volume {c.pct_change:+g}% on {_dayset(c.days)}" + ("" if c.shift == "both" else f" ({c.shift} shift)"))
     for c in s.cap_changes:
         if c.max_temps is not None:
-            bits.append(f"temps capped at {c.max_temps} per shift on {_dayset(c.days)}")
+            bits.append(f"temps capped at {c.max_temps} per shift on {_dayset(c.days)}"
+                        + ("" if c.shift == "both" else f" ({c.shift} shift)"))
         if c.max_perm is not None:
             bits.append(f"permanent headcount capped at {c.max_perm} on {_dayset(c.days)}"
                         + ("" if c.shift == "both" else f" ({c.shift} shift)"))
@@ -446,8 +466,12 @@ def explain_template(facts: dict) -> str:
              if k != "total" and v["change"] != 0]
     if moves:
         parts.append("What moved: " + ", ".join(moves) + ".")
-    # days whose volume changed first, then the biggest staffing moves
-    days = sorted(facts["days_that_changed"], key=lambda d: (d["volume_base"] == d["volume_scenario"],
+    # days whose volume changed first, then the biggest staffing moves; overtime shifts of a couple of hours
+    # on their own are within the solver's 0.5% optimality gap, so they are not worth narrating
+    material = [d for d in facts["days_that_changed"]
+                if d["volume_base"] != d["volume_scenario"] or d["perm_base"] != d["perm_scenario"]
+                or d["temps_base"] != d["temps_scenario"] or abs(d["ot_hours_scenario"] - d["ot_hours_base"]) >= 3]
+    days = sorted(material, key=lambda d: (d["volume_base"] == d["volume_scenario"],
                   -abs(d["ot_hours_scenario"] - d["ot_hours_base"]) - abs(d["temps_scenario"] - d["temps_base"])))
     for d in days[:3]:
         parts.append(f"{d['day']}: volume {d['volume_base']:,} to {d['volume_scenario']:,} units, permanent "
@@ -468,10 +492,35 @@ def explain_template(facts: dict) -> str:
     return " ".join(parts)
 
 
-_NUM = re.compile(r"(?<![A-Za-z])[-+]?\$?\d[\d,]*(?:\.\d+)?")
+# A number token: optional sign, optional $, digits, optional k/m scale or % suffix.
+_NUM = re.compile(r"(?<![\w.])([-+−]?)\$?(\d[\d,]*(?:\.\d+)?)(?:\s?(k|m|bn)\b|(%))?", re.IGNORECASE)
+# Day-of-month inside a date such as "Fri 18 Nov" or "18 November": a label, not a quantity.
+_MONTHS = r"jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec"
+_DATE_NUM = re.compile(rf"\b(?:mon|tue|wed|thu|fri|sat|sun)\w*\s+\d{{1,2}}\b|\b\d{{1,2}}\s+(?:{_MONTHS})\w*\b|\b(?:{_MONTHS})\w*\s+\d{{1,2}}\b|\b\d{{4}}-\d{{2}}-\d{{2}}\b", re.IGNORECASE)
+# Spelled-out quantities can't be checked against the facts, so they are flagged outright.
+_NUM_WORDS = re.compile(r"\b(?:eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|"
+                        r"twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion)s?\b",
+                        re.IGNORECASE)
+_SCALE = {"k": 1e3, "m": 1e6, "bn": 1e9}
+
+
+def _numbers(text: str) -> list[tuple[str, float, bool]]:
+    """(token, signed value, has_explicit_sign) for every number in `text` that isn't part of a date."""
+    masked = _DATE_NUM.sub(lambda m: " " * len(m.group(0)), text)
+    out = []
+    for m in _NUM.finditer(masked):
+        sign, digits, scale, _pct = m.groups()
+        try:
+            v = float(digits.replace(",", "")) * _SCALE.get((scale or "").lower(), 1.0)
+        except ValueError:
+            continue
+        neg = sign in ("-", "−")
+        out.append((text[m.start():m.end()].strip(), -v if neg else v, bool(sign)))
+    return out
 
 
 def _fact_numbers(obj, out: set) -> set:
+    """Every signed number in the facts (dates excluded)."""
     if isinstance(obj, dict):
         for v in obj.values():
             _fact_numbers(v, out)
@@ -481,28 +530,33 @@ def _fact_numbers(obj, out: set) -> set:
     elif isinstance(obj, bool):
         pass
     elif isinstance(obj, (int, float)):
-        out.add(abs(float(obj)))
+        out.add(float(obj))
     elif isinstance(obj, str):
-        for m in _NUM.findall(obj):
-            try:
-                out.add(abs(float(m.replace("$", "").replace(",", ""))))
-            except ValueError:
-                pass
+        out.update(v for _, v, _ in _numbers(obj))
     return out
 
 
+def _matches(x: float, a: float) -> bool:
+    """Equal up to display rounding: one decimal for small numbers, 0.5% for large ones ($87.3k vs 87,271)."""
+    if abs(a) < 100:
+        return abs(x - a) < 0.051
+    return abs(x - a) <= 0.005 * abs(a)
+
+
 def grounding_check(text: str, facts: dict, question: str = "") -> list[str]:
-    """Numbers in `text` that appear neither in the facts nor in the user's question."""
-    allowed = _fact_numbers(facts, set()) | _fact_numbers(question, set())
+    """Numbers in `text` that are not in the facts or the user's question.
+
+    Catches: invented or altered values, values rescaled with k/m, a wrong explicit sign ("-$8,711"
+    when the fact is +8,711), and spelled-out quantities. Does not catch: a correct number attached to
+    the wrong label or direction word ("cost falls by $8,711"); that needs the structured template.
+    """
+    allowed = _fact_numbers(facts, set()) | {v for _, v, _ in _numbers(question)}
     bad = []
-    for m in _NUM.findall(text):
-        try:
-            x = abs(float(m.replace("$", "").replace(",", "")))
-        except ValueError:
-            continue
-        if x in allowed or any(abs(x - a) <= max(0.5, 0.005 * a) for a in allowed):
-            continue
-        bad.append(m)
+    for tok, x, signed in _numbers(text):
+        ok = any(_matches(x, a) for a in allowed) if signed else any(_matches(abs(x), abs(a)) for a in allowed)
+        if not ok:
+            bad.append(tok)
+    bad += [m.group(0) for m in _NUM_WORDS.finditer(text)]
     return bad
 
 

@@ -43,20 +43,37 @@
       "excess": 20262.397828515568
     },
     {
+      "sigma": 0.35,
+      "wape": 0.273002675106323,
+      "total": 84091.64994065075,
+      "excess": 26324.639069264078
+    },
+    {
       "sigma": 0.4,
       "wape": 0.31158577058102893,
-      "total": 91255.27794651585,
-      "excess": 33488.26707512918
+      "total": 91256.69200879766,
+      "excess": 33489.68113741099
+    },
+    {
+      "sigma": 0.5,
+      "wape": 0.3882853068779818,
+      "total": 107215.01186286833,
+      "excess": 49448.000991481655
     }
   ],
-  "naive_wape": 0.3170689739025276,
+  "naive_wape": 0.3123366223825807,
   "ensemble_wape": 0.25450520473433397,
-  "realized_saving_per_week": 13492.482059069938,
-  "curve_saving_per_week": 9757.658361005007,
-  "curve_excess_at_ensemble": 23730.608714124173,
-  "curve_excess_at_naive": 33488.26707512918,
-  "marginal_per_point_near_ensemble": 1576.2705418971077,
-  "naive_excess_realized": 41830.11566820276,
+  "realized_saving_per_week": 9866.575136154148,
+  "curve_saving_per_week": 10212.424385802708,
+  "curve_excess_at_ensemble": 23433.481075648222,
+  "curve_excess_at_naive": 33645.90546145093,
+  "marginal_per_point_near_ensemble": 1593.9224728722306,
+  "marginal_interval_wape": [
+    22.950520473433397,
+    27.950520473433397
+  ],
+  "curve_max_wape": 38.82853068779818,
+  "naive_excess_realized": 38204.20874528697,
   "ensemble_excess_realized": 28337.63360913282,
   "oracle_cost": 57767.01087138667
 }

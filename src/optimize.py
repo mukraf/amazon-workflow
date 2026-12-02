@@ -156,10 +156,11 @@ def solve_plan(demand: pd.DataFrame, day_share, params: LaborParams = DEFAULT_PA
     m, v = _build_model(per, params, init_backlog, relax=False, ov=ov)
     m.solve(pulp.PULP_CBC_CMD(**SOLVER_OPTS))
     status = pulp.LpStatus[m.status]
-    if status not in ("Optimal",):
-        # CBC reports "Not Solved"/"Undefined" on time-limit with an incumbent; keep it if we have values
-        if v["x"] and next(iter(v["x"].values())).value() is None:
-            raise RuntimeError(f"solver status {status}")
+    # Accept a proven optimum, or an integer-feasible incumbent found before the time limit.
+    # Anything else (infeasible, unbounded, no solution) is an error, never a plan.
+    if m.sol_status not in (pulp.LpSolutionOptimal, pulp.LpSolutionIntegerFeasible):
+        raise RuntimeError(f"no feasible staffing plan: solver status {status}, "
+                           f"solution status {pulp.LpSolution[m.sol_status]}")
 
     H = params.shift_hours
     rows = []
@@ -200,9 +201,16 @@ def _binding(plan: pd.DataFrame, per: pd.DataFrame, params: LaborParams, ov: Ove
         lab = f"{date:%a %d %b} {shift}"
         cp = ov.get("max_perm", date, shift, params.max_perm[shift])
         ct = ov.get("max_temps", date, shift, params.max_temps)
-        if r["workers"].sum() >= cp:
+        perm_binds = r["workers"].sum() >= cp
+        if perm_binds:
             out.append({"period": lab, "constraint": "permanent headcount cap", "limit": cp})
-        if r["temps"].sum() >= ct and ct > 0 or (ct == 0 and r["temps"].sum() == 0 and r["workers"].sum() >= cp):
+        if ct > 0:
+            temp_binds = r["temps"].sum() >= ct
+        else:
+            # Temps banned: we can't see unmet demand for temps in the integer plan, so treat the
+            # ban as binding when the shift is also full of permanent associates.
+            temp_binds = perm_binds
+        if temp_binds:
             out.append({"period": lab, "constraint": "temp cap", "limit": ct})
         for rr in r.itertuples():
             if rr.workers > 0 and rr.ot_hours >= params.max_ot_hours_per_worker * rr.workers - 1e-6 and rr.ot_hours > 0:
@@ -240,11 +248,13 @@ def _shadow_prices(per: pd.DataFrame, params: LaborParams, init_backlog: dict, o
 # --------------------------------------------------------------------------- execution replay
 def execute_plan(plan: pd.DataFrame, actual: pd.DataFrame, params: LaborParams = DEFAULT_PARAMS,
                  init_backlog: dict | None = None, terminal: bool = False) -> dict:
-    """Replay a fixed headcount plan against actual demand, shift by shift, without foresight.
+    """Replay a fixed headcount plan against actual demand, shift by shift.
 
     - Permanent and temp headcount are fixed by the plan (paid whether busy or not).
-    - Overtime is decided on the shift: called when work would otherwise remain and an OT hour
-      costs less per unit than letting that unit wait a day (2 shifts of backlog penalty).
+    - Overtime is decided at the end of each shift, once that shift's work is known (never with
+      knowledge of later shifts): called when work would otherwise remain and an OT hour costs
+      less per unit than letting that unit wait a day (2 shifts of backlog penalty).
+    - Idle hours are paid hours (associates + temps) not needed for the work processed.
     - Unfinished work carries over as backlog and is penalized every shift it waits.
     `actual` must have columns units, open and day_share (the realized shift split).
     """
@@ -268,9 +278,11 @@ def execute_plan(plan: pd.DataFrame, actual: pd.DataFrame, params: LaborParams =
                       "pack": produced.get("pick", 0.0), "ship": produced.get("pack", 0.0)}[p]
             avail = back[p] + inflow
             uph = params.uph[p]
-            reg_hours = H * w + params.temp_efficiency * H * tp           # effective hours
-            q_reg = min(avail, uph * reg_hours) if r.open else 0.0
-            idle += reg_hours - q_reg / uph
+            eff_hours = H * w + params.temp_efficiency * H * tp           # productive-equivalent hours
+            paid_hours = H * (w + tp)
+            q_reg = min(avail, uph * eff_hours) if r.open else 0.0
+            if paid_hours > 0:
+                idle += paid_hours * (1 - q_reg / (uph * eff_hours))      # share of capacity unused, in paid hours
             remaining = avail - q_reg
             q_ot = 0.0
             if r.open and remaining > 1e-9 and w > 0 and params.ot_wage / uph <= 2 * pen[p]:

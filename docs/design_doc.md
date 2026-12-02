@@ -45,7 +45,8 @@ Two things make this hard:
 2. **Optimize** (`src/optimize.py`): PuLP/CBC MILP over 7 days × 2 shifts × 4 processes with
    backlog flow balance; LP relaxation for shadow prices.
 3. **Evaluate** (`src/evaluate.py`): fix each policy's planned headcount, replay actual demand
-   shift by shift with a non-clairvoyant overtime rule, measure cost, idle hours and backlog.
+   shift by shift (overtime is decided at the end of each shift with no knowledge of later shifts),
+   measure cost, idle paid hours and backlog.
 4. **Assist** (`src/assistant.py`): Claude parses a question to validated JSON, the solver re-runs,
    Claude explains a facts table. A grounding check flags any number in the explanation that is not in the facts.
 

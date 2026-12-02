@@ -10,12 +10,12 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from src.assistant import empty_scenario, what_if, _client
+from src.assistant import what_if, _client
 from src.config import DEFAULT_PARAMS, FIGURES, PROCESSES, RESULTS
 from src.data import day_shift_share, load_daily
 from src.forecast import BACKTEST_FILE, QCOLS, metrics
 from src.optimize import solve_plan
-from src.plotstyle import MODEL_COLORS, SERIES
+from src.plotstyle import SERIES
 
 st.set_page_config(page_title="Warehouse Labor Planner", layout="wide")
 
@@ -44,7 +44,8 @@ def base_plan(origin: str, model: str, quantile: str, ot: float, temps: int):
 def week_forecast(origin: str, model: str) -> pd.DataFrame:
     daily, bt = data()
     f = bt[(bt["origin"] == pd.Timestamp(origin)) & (bt["model"] == model)].set_index("date")
-    return f[QCOLS + ["actual", "open"]]
+    # plan on the site calendar (known in advance), not on realized volume
+    return f[QCOLS + ["actual"]].assign(open=f["planned_open"].astype(bool))
 
 
 daily, bt = data()
@@ -98,16 +99,16 @@ with tab_f:
                       yaxis=dict(title="Units per day", gridcolor=GRID, tickformat=",.0f"),
                       xaxis=dict(gridcolor="rgba(0,0,0,0)"), legend=dict(orientation="h", y=1.08),
                       margin=dict(l=10, r=10, t=40, b=10))
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
     t = fc.copy()
     t.index = t.index.strftime("%a %d %b")
     cols = ["q50", "q90"] + (["actual"] if show_actual else [])
     st.dataframe(t.loc[:, cols].rename(columns={"q50": "P50", "q90": "P90", "actual": "Actual"}).style.format("{:,.0f}"),
-                 use_container_width=True)
+                 width="stretch")
     st.subheader("Backtest accuracy, all weeks May to Dec 2011")
     m = metrics(bt).rename(index=MODEL_LABELS)
     st.dataframe(m.style.format({"WAPE": "{:.1%}", "MAPE": "{:.1%}", "bias": "{:+.1%}", "P90 coverage": "{:.0%}",
-                                 "pinball P90": "{:,.0f}", "days": "{:.0f}"}), use_container_width=True)
+                                 "pinball P90": "{:,.0f}", "days": "{:.0f}"}), width="stretch")
 
 # ------------------------------------------------------------------ plan
 def plan_table(p) -> pd.DataFrame:
@@ -132,12 +133,12 @@ with tab_p:
     k5.metric("Backlog", k(c["backlog_penalty"] + c["terminal_penalty"]), help="Penalty for late units")
     st.markdown("**Headcount by shift and process.** `N + kT (h OT)` = N permanent associates, k agency temps, "
                 "h planned overtime hours.")
-    st.dataframe(plan_table(plan), use_container_width=True, height=440)
+    st.dataframe(plan_table(plan), width="stretch", height=440)
     left, right = st.columns(2)
     with left:
         st.markdown("**Binding limits** in the integer plan")
         st.dataframe(pd.DataFrame(plan.binding) if plan.binding else pd.DataFrame({"": ["No caps binding"]}),
-                     use_container_width=True, hide_index=True)
+                     width="stretch", hide_index=True)
     with right:
         st.markdown("**Shadow prices** (LP relaxation): dollars saved by relaxing a limit by one unit")
         sp = plan.shadow
@@ -145,12 +146,12 @@ with tab_p:
             sp = sp[~sp["constraint"].str.startswith("capacity") & (sp["value"] > 0.5)].head(10).copy()
             sp["date"] = sp["date"].dt.strftime("%a %d %b")
         st.dataframe(sp if not sp.empty else pd.DataFrame({"": ["No limit has a positive shadow price"]}),
-                     use_container_width=True, hide_index=True)
+                     width="stretch", hide_index=True)
     with st.expander("Utilization by process"):
         u = plan.plan[plan.plan["capacity"] > 0].groupby("process")[["units", "capacity"]].sum()
         u["utilization"] = u["units"] / u["capacity"]
         st.dataframe(u.loc[list(PROCESSES)].style.format({"units": "{:,.0f}", "capacity": "{:,.0f}",
-                                                          "utilization": "{:.0%}"}), use_container_width=True)
+                                                          "utilization": "{:.0%}"}), width="stretch")
 
 # ------------------------------------------------------------------ assistant
 with tab_a:
@@ -171,7 +172,7 @@ with tab_a:
                     st.json(msg["details"]["scenario"])
                     st.write(msg["details"]["meta"])
                     if msg["details"]["days"] is not None:
-                        st.dataframe(msg["details"]["days"], use_container_width=True, hide_index=True)
+                        st.dataframe(msg["details"]["days"], width="stretch", hide_index=True)
     if q := st.chat_input("Ask a what-if question about this week"):
         st.session_state.chat.append({"role": "user", "content": q})
         with st.spinner("Parsing, validating, re-solving..."):
@@ -204,7 +205,7 @@ with tab_e:
                                      "backlog penalty / week": "${:,.0f}", "idle hours / week": "{:,.0f}",
                                      "OT hours / week": "{:,.0f}", "late unit-days / week": "{:,.0f}",
                                      "cost per unit": "${:.3f}", "savings vs naive / week": "${:,.0f}"}),
-                     use_container_width=True)
+                     width="stretch")
     for name in ["policy_costs.png", "quantile_tradeoff.png", "cost_of_error.png", "ot_sensitivity.png",
                  "forecast_backtest.png"]:
         p = FIGURES / name

@@ -46,7 +46,7 @@ def fig_wape(m: pd.DataFrame) -> None:
 
 def fig_policy(summary: pd.DataFrame) -> None:
     s = summary.drop(index=[i for i in summary.index
-                            if i.startswith("Ensemble P") and i not in ("Ensemble P50", "Ensemble P80", "Ensemble P90")])
+                            if i.startswith("Ensemble P") and i not in ("Ensemble P50", "Ensemble P70", "Ensemble P80", "Ensemble P90")])
     s = s.sort_values("cost / week", ascending=False)
     fig, ax = plt.subplots(figsize=(8.5, 3.6))
     y = np.arange(len(s))
@@ -102,7 +102,7 @@ def cost_of_error(curve: pd.DataFrame, summary: pd.DataFrame) -> dict:
     ax.plot(c["wape"] * 100, c["excess"], color=ps.SERIES[0], marker="o", ms=7, label="Synthetic unbiased error (curve)")
     keys = {"Naive: last week's volume": "seasonal_naive", "ETS P50": "ets", "LightGBM P50": "lgbm", "Ensemble P50": "ensemble"}
     offsets = {"Naive: last week's volume": (-8, 6, "right"), "ETS P50": (8, 4, "left"),
-               "LightGBM P50": (8, -10, "left"), "Ensemble P50": (-8, 2, "right")}
+               "LightGBM P50": (9, -3, "left"), "Ensemble P50": (-8, -3, "right")}
     for name, r in pol.iterrows():
         ax.scatter(r["WAPE"] * 100, r["cost / week"] - oracle, s=80, color=ps.MODEL_COLORS[keys[name]],
                    edgecolor=ps.SURFACE, linewidth=2, zorder=3)
@@ -111,7 +111,9 @@ def cost_of_error(curve: pd.DataFrame, summary: pd.DataFrame) -> dict:
                     textcoords="offset points", xytext=(dx, dy), fontsize=9, color=ps.INK2, ha=ha)
     ax.text(0.99, 0.04, "Dots: real forecasts, realized cost above the oracle policy", transform=ax.transAxes,
             ha="right", fontsize=8.5, color=ps.MUTED)
-    ax.set_xlim(-1, 34)
+    ax.set_xlim(-1, max(34, xw.max() + 2))
+    assert xw.max() >= summary.loc["Naive: last week's volume", "WAPE"] * 100, \
+        "error curve must extend past the naive WAPE so nothing is extrapolated"
     ps.dollars(ax)
     ax.set_xlabel("WAPE of the staffing forecast (%)")
     ax.set_ylabel("Cost above perfect forecast / week")
@@ -127,7 +129,10 @@ def cost_of_error(curve: pd.DataFrame, summary: pd.DataFrame) -> dict:
             "realized_saving_per_week": nv["cost / week"] - en["cost / week"],
             "curve_saving_per_week": cost_at(w_nv) - cost_at(w_en),
             "curve_excess_at_ensemble": cost_at(w_en), "curve_excess_at_naive": cost_at(w_nv),
-            "marginal_per_point_near_ensemble": (cost_at(w_en) - cost_at(w_en - 5)) / 5,
+            # slope of the curve over the 5 WAPE points centered on the ensemble's accuracy
+            "marginal_per_point_near_ensemble": (cost_at(w_en + 2.5) - cost_at(w_en - 2.5)) / 5,
+            "marginal_interval_wape": [w_en - 2.5, w_en + 2.5],
+            "curve_max_wape": float(xw.max()),
             "naive_excess_realized": nv["cost / week"] - oracle, "ensemble_excess_realized": en["cost / week"] - oracle,
             "oracle_cost": oracle}
 

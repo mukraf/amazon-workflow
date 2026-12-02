@@ -5,19 +5,20 @@ cost, and let a site manager ask what-if questions in plain English.
 
 **Headline results (31 held-out weeks, May to Dec 2011, plans replayed against actual demand):**
 
-- The production forecast (ETS + LightGBM ensemble) cuts WAPE from **31.7%** (same day last week) to **25.5%**,
+- The production forecast (ETS + LightGBM ensemble) cuts WAPE from **31.2%** (same day last week) to **25.5%**,
   with a calibrated P90 (covers **89%** of days).
-- Staffing to that forecast instead of last week's volume lowers realized weekly cost from **$99.6k to $86.1k**
-  (**$13.5k/week, 14%**).
-- Staffing to **P80** rather than P50 is the cheapest policy: **$77.7k/week, $21.9k/week below naive**.
-  P90 over-staffs: it buys back almost all late work but pays for 1,172 idle hours a week.
-- **Forecast error is the largest avoidable cost.** A perfect forecast would run at $57.8k/week. Near today's
-  accuracy each WAPE point costs about **$1.6k/week**, and improving WAPE from 31.7% to 25.5% is worth
-  **$9.8k/week** on a controlled error curve ($13.5k realized).
+- Staffing to that forecast instead of last week's volume lowers realized weekly cost from **$96.0k to $86.1k**
+  (**$9.9k/week, 10%**; ± $4.3k standard error, cheaper in 23 of 31 weeks).
+- Staffing **above the median pays**: P70 is $7.7k/week cheaper than P50 (± $2.5k). P70 ($78.4k) and P80 ($77.7k)
+  are statistically tied, and P90 over-staffs (1,186 idle paid hours a week, $4.5k/week more than P80).
+- **Forecast error has a measurable price.** A perfect forecast would run at $57.8k/week. Near today's accuracy
+  each WAPE point costs about **$1.6k/week**, and a controlled error curve predicts **$10.2k/week** for the
+  31.2% → 25.5% improvement, in line with the $9.9k measured between the real forecasts.
 - **Overtime flexibility is what makes median staffing workable:** at P50, removing overtime raises cost from
-  $86.1k to $118.9k/week; at P90 it barely matters.
+  $86.1k to $118.9k/week; at P90 it costs much less ($82.2k → $87.5k).
 - The assistant turns *"What if volume is 40% higher next Friday and we can't hire temps?"* into validated JSON,
-  re-solves, and explains the result. **The LLM never produces a number**; a grounding check enforces it.
+  re-solves, and explains the result. **The LLM never produces a number:** it only translates and explains, and
+  a grounding check rejects explanations containing numbers that the solver didn't produce.
 
 ![Forecast backtest](figures/forecast_backtest.png)
 
@@ -58,10 +59,10 @@ the comparisons between policies are the point.
 | Minimum staffing | 1 lead per process per open shift | |
 | Backlog penalty, outbound | $0.40 per unit per shift waiting | customer order late |
 | Backlog penalty, inbound | $0.10 per unit per shift waiting | receipt not yet put away |
-| End-of-week backlog penalty | $1.00 per unit | stops the plan pushing work past the horizon |
+| End-of-week backlog penalty | $1.00 per unit | stops the plan pushing work past the horizon; charged on top of the last shift's per-shift penalty |
 | Inbound volume | = outbound units of the same day, arriving on the day shift | steady-state replenishment |
 | Shift split | orders stamped before 13:00 go to the day shift | trailing 26-week share by weekday |
-| Closures | Saturdays and the Christmas shutdown, known in advance | site calendar |
+| Closures | Saturdays, England bank holidays, Easter Sunday, 24 Dec–3 Jan shutdown | site calendar known in advance (`planned_open`); it reproduces every closed day in the data, and forecasts and plans never read closures from realized volume |
 
 ## 3. What the data says ([notebooks/01_eda.ipynb](notebooks/01_eda.ipynb))
 
@@ -82,7 +83,7 @@ Direct 1–7 day forecasts from each Monday, every feature lagged ≥ 7 days, so
 
 | Model | How | Quantiles |
 |---|---|---|
-| Seasonal naive | same weekday last week | empirical ratio quantiles, trailing 26 weeks |
+| Seasonal naive | same weekday last week (most recent open same weekday if that day was a holiday) | empirical ratio quantiles, trailing 26 weeks |
 | ETS | Holt-Winters, damped additive trend, additive weekly season | in-sample residual quantiles |
 | LightGBM | quantile regression on log(units / trailing 28-day level); lags, rolling means, day-of-week, days-to-Christmas, last-year ramp ratio | one model per quantile + **conformalized** (CQR) on the 12 weeks before the origin |
 | **Ensemble** (production) | mean of ETS and LightGBM quantiles | |
@@ -96,13 +97,15 @@ it has never seen at that level. Without conformal calibration LightGBM's P90 on
 
 | Model | WAPE | MAPE | Bias | P90 coverage | P90 pinball loss |
 |---|---|---|---|---|---|
-| Seasonal naive | 31.7% | 37.6% | −2.9% | 90% | 1,896 |
+| Seasonal naive | 31.2% | 37.0% | −1.9% | 91% | 1,756 |
 | ETS | 26.4% | 31.3% | −5.0% | 85% | 1,393 |
 | LightGBM (conformalized) | 26.3% | 31.9% | −2.7% | 90% | 1,471 |
 | **Ensemble** | **25.5%** | **30.7%** | −3.8% | 89% | **1,348** |
 
 Honest reading: LightGBM alone only ties ETS on WAPE. It is better in the Oct–Nov ramp (Nov WAPE 17.8% vs 19.7%),
-ETS is better in the flat summer, and averaging the two beats both. Daily volume for a wholesaler is lumpy
+ETS is better in the flat summer, and averaging the two beats both on WAPE and P90 pinball loss. The margin is
+small, though: in the cost replay below, the ensemble's advantage over either model alone is within one standard
+error. Daily volume for a wholesaler is lumpy
 (a few large orders move a day by 30%+), so roughly 25% WAPE is near the floor for day-level forecasts
 from this data.
 
@@ -153,30 +156,50 @@ reports the largest as the bottleneck, alongside the caps that bind in the integ
 
 For each of 31 held-out weeks, each policy builds a plan from its own forecast, using only data before the week.
 The plan's headcount is then fixed and replayed **shift by shift against the actual volume and actual shift
-split**. Overtime is called on the day only when work would otherwise wait (no foresight); unfinished work
-carries over and is penalized; the realized end-of-week backlog is the next week's opening backlog.
+split**. Overtime is decided at the end of each shift, once that shift's work is known, and only when work would
+otherwise wait; it never sees later shifts. Unfinished work carries over and is penalized; the realized
+end-of-week backlog is the next week's opening backlog.
 
 ![](figures/policy_costs.png)
 
-| Policy | WAPE of staffed volume | Cost / week | Labor | Backlog penalty | Idle hours | OT hours | Late unit-days | vs naive |
-|---|---|---|---|---|---|---|---|---|
-| Naive: last week's volume | 31.7% | $99,597 | $64,833 | $34,764 | 357 | 346 | 39,381 | – |
-| ETS P50 | 26.4% | $89,027 | $62,548 | $26,478 | 282 | 330 | 30,344 | −$10,571 |
-| LightGBM P50 | 26.3% | $87,049 | $63,526 | $23,523 | 318 | 315 | 27,326 | −$12,548 |
-| Ensemble P50 | 25.5% | $86,105 | $62,766 | $23,339 | 290 | 320 | 27,260 | −$13,492 |
-| Ensemble P60 | 26.1% | $81,244 | $64,377 | $16,868 | 384 | 279 | 20,081 | −$18,353 |
-| Ensemble P70 | 28.7% | $78,380 | $67,056 | $11,324 | 529 | 234 | 13,451 | −$21,217 |
-| **Ensemble P80** | 34.2% | **$77,736** | $71,109 | $6,627 | 747 | 178 | 7,577 | **−$21,861** |
-| Ensemble P90 | 48.7% | $82,188 | $79,665 | $2,522 | 1,172 | 106 | 2,745 | −$17,410 |
-| Naive P90 | 77.4% | $93,958 | $89,752 | $4,206 | 1,567 | 105 | 3,916 | −$5,639 |
-| Oracle (perfect forecast) | 0% | $57,767 | $56,964 | $803 | 69 | 116 | 281 | −$41,830 |
+| Policy | WAPE of staffed volume | Cost / week | Labor | Backlog penalty | Idle paid hours | OT hours | Late unit-days | Saving vs naive (± SE) | Weeks cheaper |
+|---|---|---|---|---|---|---|---|---|---|
+| Naive: last week's volume | 31.2% | $95,971 | $64,928 | $31,043 | 367 | 344 | 35,343 | – | – |
+| ETS P50 | 26.4% | $89,027 | $62,548 | $26,478 | 283 | 330 | 30,344 | $6,945 (± $3,986) | 22 of 31 |
+| LightGBM P50 | 26.3% | $87,049 | $63,526 | $23,523 | 321 | 315 | 27,326 | $8,922 (± $5,106) | 22 of 31 |
+| **Ensemble P50** | 25.5% | **$86,105** | $62,766 | $23,339 | 291 | 320 | 27,260 | **$9,867 (± $4,262)** | 23 of 31 |
+| Ensemble P60 | 26.1% | $81,244 | $64,377 | $16,868 | 387 | 279 | 20,081 | $14,727 (± $4,618) | 24 of 31 |
+| **Ensemble P70** | 28.7% | **$78,380** | $67,056 | $11,324 | 534 | 234 | 13,451 | $17,591 (± $4,826) | 25 of 31 |
+| **Ensemble P80** | 34.2% | **$77,736** | $71,109 | $6,627 | 754 | 178 | 7,577 | $18,235 (± $5,067) | 22 of 31 |
+| Ensemble P90 | 48.7% | $82,188 | $79,665 | $2,522 | 1,186 | 106 | 2,745 | $13,784 (± $5,444) | 18 of 31 |
+| Naive P90 | 77.6% | $92,521 | $90,390 | $2,131 | 1,643 | 97 | 1,718 | $3,450 (± $5,835) | 11 of 31 |
+| Oracle (perfect forecast) | 0.0% | $57,767 | $56,964 | $803 | 69 | 116 | 281 | $38,204 (± $4,909) | 31 of 31 |
 
-"Late unit-days" adds up outbound units still unshipped at the end of each day. "WAPE of staffed volume" for
-P60–P90 is deliberately high: those policies staff above the median on purpose.
+"Late unit-days" adds up outbound units still unshipped at the end of each day. "Idle paid hours" are paid
+associate and temp hours not needed for the work done. "WAPE of staffed volume" for P60–P90 is deliberately high:
+those policies staff above the median on purpose. **± SE** is the standard error of the week-by-week paired
+saving over 31 weeks. Weeks are not fully independent (backlog carries over), so read it as a guide, not an
+exact test. The MILP is solved to a 0.5% gap, so differences under about $500/week are within solver tolerance.
 
-**Staffing quantile.** Higher quantiles trade idle hours for less late work. Total cost is lowest at P80 here.
-That's the newsvendor logic: the critical ratio between the cost of a late unit and the cost of an idle hour
-decides the quantile, and with these penalty settings it sits around P80.
+**Which differences are real?** Paired, week by week:
+
+| Comparison | Saving / week | SE | t | Weeks cheaper |
+|---|---|---|---|---|
+| Ensemble P50 vs naive (last week's volume) | $9,867 | $4,262 | 2.3 | 23 of 31 |
+| Ensemble P50 vs ETS P50 | $2,922 | $2,287 | 1.3 | 18 of 31 |
+| Ensemble P50 vs LightGBM P50 | $944 | $2,068 | 0.5 | 19 of 31 |
+| Ensemble P70 vs Ensemble P50 | $7,725 | $2,535 | 3.0 | 21 of 31 |
+| Ensemble P70 vs Ensemble P60 | $2,865 | $1,811 | 1.6 | 19 of 31 |
+| Ensemble P80 vs Ensemble P70 | $644 | $1,185 | 0.5 | 13 of 31 |
+| Ensemble P80 vs Ensemble P90 | $4,452 | $1,132 | 3.9 | 25 of 31 |
+
+Forecast-driven staffing beats naive staffing, staffing above the median beats the median, and P90 is too far.
+Between P70 and P80, and between the ensemble and either model alone, the data can't tell the difference.
+
+**Staffing quantile.** Higher quantiles trade idle paid hours for less late work. That's the newsvendor
+trade-off: the right quantile balances the cost of a late unit against the cost of an idle hour. Here it's
+found empirically rather than from a closed-form critical ratio, because same-day overtime changes the cost of
+being short. The cheapest band is P70–P80, and where it sits depends mostly on the backlog penalty.
 
 ![](figures/quantile_tradeoff.png)
 
@@ -185,15 +208,15 @@ decides the quantile, and with these penalty settings it sits around P80.
 
 ![](figures/cost_of_error.png)
 
-| WAPE | 0% | 3.9% | 7.8% | 11.7% | 15.6% | 19.5% | 23.4% | 31.2% |
-|---|---|---|---|---|---|---|---|---|
-| Cost above perfect forecast / week | $0 | $0.9k | $2.5k | $5.5k | $9.8k | $14.5k | $20.3k | $33.5k |
+| WAPE | 0% | 3.9% | 7.8% | 11.7% | 15.6% | 19.5% | 23.4% | 27.3% | 31.2% | 38.8% |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Cost above perfect forecast / week | $0 | $0.9k | $2.5k | $5.5k | $9.8k | $14.5k | $20.3k | $26.3k | $33.5k | $49.4k |
 
-The curve is convex: small errors are absorbed by overtime and slack, large ones turn into backlog. Near the
-ensemble's accuracy each WAPE point costs about **$1.6k per week**, and **improving WAPE from 31.7% to 25.5% saves
-about $9.8k per week** on the curve. The realized saving between the real forecasts is larger ($13.5k) because
-real errors are not the curve's idealized noise: they are correlated within a week (a whole week under-forecast
-at once), mis-split between shifts, and the resulting backlog carries into the next week.
+The curve is convex: small errors are absorbed by overtime and slack, large ones turn into backlog. Measured
+over the five WAPE points centered on the ensemble's accuracy (23%–28%), each WAPE point costs about **$1.6k per
+week**. The curve predicts that **improving WAPE from 31.2% to 25.5% saves about $10.2k per week**, close to the
+$9.9k measured between the real naive and ensemble forecasts. The real forecasts sit above the curve (dots),
+because real errors are correlated within a week, mis-split between shifts, and carry backlog into the next week.
 
 **Sensitivity: overtime and temp caps** (realized cost per week)
 
@@ -206,6 +229,8 @@ at once), mis-split between shifts, and the resulting backlog carries into the n
 |---|---|---|---|---|
 | Ensemble P50 | $86.6k | $86.2k | $86.1k | $85.9k |
 | Ensemble P90 | $78.6k | $79.4k | $82.2k | $84.9k |
+
+The P50 temp-cap row moves by less than the solver tolerance: at P50, temps barely matter.
 
 ![](figures/ot_sensitivity.png)
 
@@ -240,17 +265,25 @@ code computed. Two guards back the rule up:
 
 1. **Validation in code** before solving: ranges, units, empty selections. An invalid scenario is never solved.
 2. **Grounding check** after explaining: every number in Claude's text is matched against the facts and the
-   user's question. Any stray number withholds the LLM text and shows the deterministic explanation instead.
+   user's question. It allows display rounding ($87.3k for 87,271), but catches invented values, rescaled values
+   ("$17.6k" when no 17,6xx exists), a wrong explicit sign, numbers spelled out in words, and quantities that only
+   match a date label ("18" from "Fri 18 Nov"). Any failure withholds the LLM text and shows the deterministic
+   explanation instead. **What it cannot catch** is a correct number with the wrong direction word ("cost
+   *falls* by $17,611"). The headline line in the app (baseline → scenario cost) is therefore always rendered by
+   code, never by the LLM.
 
 The model is `claude-opus-5-5` via the Anthropic SDK: `messages.parse` with a Pydantic schema for the
 translation (effort low), plain text for the explanation (effort medium), and server-side refusal fallback on
 both. **With no API key the app still works:** a rule-based parser and a templated explanation sit behind the same
 interface.
 
-**Evaluating the parser.** [tests/assistant_cases.json](tests/assistant_cases.json) holds 15 labeled questions.
-A case passes only if every expected field matches *and* nothing extra was invented.
-`python -m src.eval_assistant` scores Claude when a key is set. The rule-based fallback scores 15/15, but
-those cases were also used to write its rules, so treat that as a regression test, not an accuracy estimate.
+**Evaluating the parser.** [tests/assistant_cases.json](tests/assistant_cases.json) holds 20 labeled questions,
+including traps: "lose 2 hours to a fire drill" must *not* become an overtime cap, "up 20% with less overtime"
+must stay +20%, and "no overtime on Thursday" must be flagged as unsupported, because the model only has a
+whole-week overtime cap and must not silently widen it. A case passes only if every expected field matches *and*
+nothing extra was invented. `python -m src.eval_assistant` scores Claude when a key is set. The rule-based
+fallback scores 20/20, but those cases were also used to write its rules, so treat that as a regression test,
+not an accuracy estimate.
 
 Example, week of 14 Nov 2011, staffing to P50, offline mode:
 
@@ -266,7 +299,7 @@ Example, week of 14 Nov 2011, staffing to P50, offline mode:
 
 ```powershell
 python -m venv .venv
-.venv\Scripts\python -m pip install -r requirements.txt
+.venv\Scripts\python -m pip install -r requirements.txt   # or requirements-lock.txt for the exact versions used
 .venv\Scripts\python run_all.py          # download data, EDA, backtest, evaluation, figures, tests (~30 min, mostly the sensitivity sweeps)
 $env:ANTHROPIC_API_KEY = "..."           # optional: use Claude in the assistant
 .venv\Scripts\python -m streamlit run app.py
@@ -291,6 +324,8 @@ app.py           Streamlit app
 
 - **Labor parameters are assumptions.** Absolute dollars move with them; the ranking of policies and the shape of
   the quantile trade-off are the robust findings. The backlog penalty in particular sets the best quantile.
+- **The calendar is reconstructed:** the closure rule (bank holidays, Easter Sunday, Christmas shutdown) was
+  written to match the closed days visible in the data, as a stand-in for the site's published calendar.
 - **Inbound is a proxy** (receipts = same-day outbound units). A real site would forecast inbound from purchase orders.
 - **One demand source, two years.** The models have seen exactly one prior holiday peak; the 2011 peak is the hardest
   part of the backtest. The data is a UK B2B wholesaler, not a marketplace like Amazon.
@@ -298,5 +333,8 @@ app.py           Streamlit app
   processes mid-shift, and productivity is constant within a shift.
 - **Daily granularity, two shifts.** No intraday arrival curve, breaks or wave planning; those belong in a
   downstream scheduling tool.
+- **Small sample for policy comparisons.** 31 weeks give wide error bars (± $4–5k/week vs naive), so only the
+  large differences are established; see the paired comparisons table. Solved to a 0.5% gap, the same plan can
+  come back a few hundred dollars different between runs or machines, so treat sub-$500 differences as noise.
 - **The assistant's LLM path was not run in this repo's evaluation** (no API key on the build machine);
   the offline path and a mocked client are covered by tests. Run `python -m src.eval_assistant` with a key to score it.
